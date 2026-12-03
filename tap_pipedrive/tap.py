@@ -100,6 +100,21 @@ def retry_after_wait_gen():
         yield math.floor(float(sleep_time_str))
 
 
+def shuffle_streams(streams, current_stream):
+    """Return `streams` reordered so the stream named `current_stream` is first,
+    followed by the streams after it and then the streams before it.
+
+    If `current_stream` is not in `streams`, the list is returned unchanged."""
+    matching_index = next(
+        (i for i, stream in enumerate(streams) if stream.schema == current_stream),
+        None
+    )
+    if matching_index is None:
+        return list(streams)
+
+    return streams[matching_index:] + streams[:matching_index]
+
+
 class PipedriveNull200Error(Exception):
     "Raised when pipedrive api returns a 200 with null body"
     pass
@@ -181,19 +196,16 @@ class PipedriveTap(object):
             resume_from_stream = False
             del self.state['currently_syncing']
 
-        for stream in self.streams:
+        streams_to_sync = self.streams
+        if resume_from_stream:
+            logger.info('Resuming from {}'.format(resume_from_stream))
+            streams_to_sync = shuffle_streams(self.streams, resume_from_stream)
+
+        for stream in streams_to_sync:
             if stream.schema not in selected_streams:
                 continue
 
             stream.tap = self
-
-            if resume_from_stream:
-                if stream.schema == resume_from_stream:
-                    logger.info('Resuming from {}'.format(resume_from_stream))
-                    resume_from_stream = False
-                else:
-                    logger.info('Skipping stream {} as resuming from {}'.format(stream.schema, resume_from_stream))
-                    continue
 
             # stream state, from state/bookmark or start_date
             stream.set_initial_state(self.state, self.config['start_date'])
