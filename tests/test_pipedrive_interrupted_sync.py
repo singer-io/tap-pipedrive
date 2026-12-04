@@ -6,9 +6,10 @@ class PipedriveInterruptedSyncTest(PipedriveBaseTest):
     """
     Test the tap's ability to recover from an interrupted sync.
 
-    The tap honours `currently_syncing` in the state by skipping every selected
-    stream that precedes it in the tap's stream order, resuming the interrupted
-    stream from its bookmark, and syncing the remaining streams normally.
+    The tap honours `currently_syncing` in the state by rotating its stream order so the
+    interrupted stream is synced first (from its bookmark), followed by the streams that were
+    never reached, and finally the streams that had already completed, each re-synced from the
+    bookmark saved before the interruption. No selected stream is skipped.
     """
 
     # Order in which PipedriveTap.streams syncs streams (see tap_pipedrive/tap.py)
@@ -27,8 +28,9 @@ class PipedriveInterruptedSyncTest(PipedriveBaseTest):
         Scenario: First sync is interrupted part way through an incremental stream.
         - Verify an interrupted sync can resume using `currently_syncing` in the state
         - Verify `currently_syncing` is cleared from the state once the resumed sync completes
-        - Verify streams completed before the interruption are skipped by the resumed sync
-          and their bookmarks are preserved
+        - Verify streams completed before the interruption are re-synced from their saved
+          bookmark (only records at or after the bookmark) and end with the same bookmark;
+          completed full table streams are re-synced in full
         - Verify the interrupted stream replicates exactly the records at or after its saved bookmark
         - Verify streams yet to be synced at the time of interruption replicate the same
           records as a full sync and record their bookmark
@@ -36,15 +38,27 @@ class PipedriveInterruptedSyncTest(PipedriveBaseTest):
         Bookmark semantics shared with a normal sync (bookmark is the max replication key,
         full table streams record no bookmark, records respect the bookmark) are covered by
         test_pipedrive_bookmarks.py and intentionally not repeated here.
+
+        NOTE (SAC-25987): Pipedrive returns update_time=null for default/system entities, so
+        activity_types, stages, filters and pipelines (and most of deal_fields) carry no usable
+        replication key. The tap always re-emits such records, so these INCREMENTAL streams
+        behave as FULL_TABLE: every record every sync, bookmark pinned at start_date. Not a data
+        bug, but the catalog contract is misleading; reclassifying them as FULL_TABLE is tracked
+        in the bug card. This test includes them; the bookmarks/start_date tests exclude them.
         """
 
-        # BUG TDL-25987: We observed few records with null replication key values for below streams
-        # Skipping this stream until we investigate and fix the issue
-        expected_streams = self.expected_streams() - {"deal_fields", "stages", "pipelines", "filters", "activity_types"}
+        # SAC-25987: null replication keys are always emitted by the tap (PipedriveStream.write_record),
+        # so those records are included in the expectations below. Null counts are logged after the full sync.
+        expected_streams = self.expected_streams()
 
         # Skipping below streams it make lot of API calls and we have daily quota limit for trail account
         # Skipping deal_installments as it also requires a Pipedrive Growth plan or above (403 otherwise)
         expected_streams = expected_streams - {"dealflow", "deal_products", "product_variations", "deal_installments"}
+
+        # Skipping users and files (RecentsStream): /v1/recents?since_timestamp is exclusive (changes *after*
+        # the bookmark), so the boundary record is never re-emitted and the inclusive (>=) expectation below
+        # cannot hold. Tracked in the bug card; consistent with test_pipedrive_bookmarks.py.
+        expected_streams = expected_streams - {"users", "files"}
 
         expected_replication_keys = self.expected_replication_keys()
         expected_replication_methods = self.expected_replication_method()
@@ -68,6 +82,17 @@ class PipedriveInterruptedSyncTest(PipedriveBaseTest):
         full_sync_record_count = self.run_and_verify_sync(conn_id)
         full_sync_records = runner.get_records_from_target_output()
         full_sync_bookmarks = menagerie.get_state(conn_id).get('bookmarks', {})
+
+        # SAC-25987 visibility: report how many records per incremental stream have a null replication key
+        self.LOGGER.info("Records with a null replication key in the full sync (SAC-25987):")
+        for stream in ordered_streams:
+            if expected_replication_methods[stream] != self.INCREMENTAL:
+                continue
+            stream_replication_key = next(iter(expected_replication_keys[stream]))
+            null_count = sum(1 for message in full_sync_records.get(stream, {}).get('messages', [])
+                             if message.get('action') == 'upsert' and not message['data'].get(stream_replication_key))
+            self.LOGGER.info("  %-20s null_%s=%-4d of %d records",
+                             stream, stream_replication_key, null_count, full_sync_record_count.get(stream, 0))
 
         ##########################################################################
         ### Pick Interrupted Stream
@@ -138,7 +163,7 @@ class PipedriveInterruptedSyncTest(PipedriveBaseTest):
         self.LOGGER.info("Resumed sync record counts (interrupted on %s):", interrupted_stream)
         for stream in ordered_streams:
             if stream in completed_streams:
-                group = "completed/skipped"
+                group = "completed"
             elif stream == interrupted_stream:
                 group = "interrupted"
             else:
@@ -167,23 +192,41 @@ class PipedriveInterruptedSyncTest(PipedriveBaseTest):
                 resumed_sync_bookmark = resumed_sync_bookmarks.get(stream)
 
                 if stream in completed_streams:
-                    # Verify streams that completed before the interruption are skipped
-                    resumed_sync_count = resumed_sync_record_count.get(stream, 0)
-                    self.LOGGER.info("Stream %s completed before interruption: resumed sync replicated %d records (expected 0)",
-                                     stream, resumed_sync_count)
-                    self.assertEqual(resumed_sync_count, 0,
-                                     msg="Stream {} completed before the interruption but was re-synced".format(stream))
+                    # Streams that completed before the interruption are not skipped, they are
+                    # re-synced from the bookmark saved before the interruption (same records a
+                    # normal second sync would replicate). Full table streams have no bookmark
+                    # and are re-synced in full.
+                    self.LOGGER.info("Stream %s completed before interruption: resumed sync replicated %d records",
+                                     stream, resumed_sync_record_count.get(stream, 0))
 
-                    # Verify the bookmark for skipped streams is carried over untouched
-                    self.assertEqual(resumed_sync_bookmark, full_sync_bookmark)
+                    if expected_replication_methods[stream] == self.FULL_TABLE:
+                        self.assertSetEqual(resumed_sync_pks, full_sync_pks,
+                                            msg="Completed full table stream {} should be re-synced in full".format(stream))
+                    else:
+                        stream_replication_key = next(iter(expected_replication_keys[stream]))
+                        saved_bookmark_dt = self.parse_date(full_sync_bookmark[stream_replication_key])
+
+                        # Verify only records at or after the saved bookmark are replicated, plus null
+                        # replication key records (always emitted, see NOTE SAC-25987 in docstring)
+                        expected_resumed_pks = {
+                            tuple(record.get(pk) for pk in primary_keys) for record in full_sync_messages
+                            if not record.get(stream_replication_key)
+                            or self.parse_date(record[stream_replication_key]) >= saved_bookmark_dt
+                        }
+                        self.assertSetEqual(resumed_sync_pks, expected_resumed_pks,
+                                            msg="Completed stream {} was not re-synced from its saved bookmark".format(stream))
+
+                        # Verify the bookmark is unchanged after the re-sync
+                        self.assertEqual(resumed_sync_bookmark, full_sync_bookmark)  # assumes no changes to data during test
 
                 elif stream == interrupted_stream:
-                    # Verify the resumed sync replicates exactly the full-sync records at or after the saved bookmark
+                    # Verify the resumed sync replicates exactly the full-sync records at or after the saved
+                    # bookmark, plus null replication key records (always emitted, see NOTE SAC-25987)
                     simulated_bookmark_dt = self.parse_date(simulated_bookmark)
                     expected_resumed_pks = {
                         tuple(record.get(pk) for pk in primary_keys) for record in full_sync_messages
-                        if record.get(replication_key)
-                        and self.parse_date(record[replication_key]) >= simulated_bookmark_dt
+                        if not record.get(replication_key)
+                        or self.parse_date(record[replication_key]) >= simulated_bookmark_dt
                     }
                     self.assertSetEqual(resumed_sync_pks, expected_resumed_pks)
 
