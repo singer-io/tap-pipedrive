@@ -32,7 +32,6 @@ class PipedriveInterruptedSyncTest(InterruptedSyncTest, PipedriveBaseTest):
         streams_to_exclude = {
             # SAC-25987: null replication keys, see class docstring
             'activity_types', 'stages', 'filters', 'pipelines', 'deal_fields',
-            
             # RecentsStream: /v1/recents?since_timestamp is exclusive, so the record holding the
             # bookmark value is never re-emitted and inclusive bookmark assertions cannot hold
             'users', 'files',
@@ -40,11 +39,14 @@ class PipedriveInterruptedSyncTest(InterruptedSyncTest, PipedriveBaseTest):
             # "bookmark == max replication value" and "state unchanged between syncs" assertions
             # cannot hold. Needs a dedicated test or framework support for a sliding bookmark.
             'dealflow',
-
-            # FULL_TABLE streams: the base suite's full table assertions require a replication key
-            'currency', 'organization_fields',
         }
-        return self.streams_with_data().difference(streams_to_exclude)
+        # FULL_TABLE streams: InterruptedSyncTest.test_full_replication_streams asserts
+        # len(replication_key) == 1 and parses that key off every record, so it can never pass for a
+        # stream without a replication key (framework TODO). Full table resume behaviour is covered
+        # by the bookmarks and start_date tests instead.
+        full_table_streams = {stream for stream, method in self.expected_replication_method().items()
+                              if method == self.FULL_TABLE}
+        return self.streams_with_data() - streams_to_exclude - full_table_streams
 
     def manipulate_state(self):
         """
