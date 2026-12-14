@@ -37,6 +37,19 @@ jobs:
             source /usr/local/share/virtualenvs/tap-pipedrive/bin/activate
             uv pip install pytest
             pytest tests/mockedtests
+      - run:
+          name: 'Integration Tests'
+          command: |
+            source /usr/local/share/virtualenvs/tap-tester/bin/activate
+            uv pip install --upgrade awscli
+            aws s3 cp s3://com-stitchdata-dev-deployment-assets/environments/tap-tester/tap_tester_sandbox dev_env.sh
+            source dev_env.sh
+            unset USE_STITCH_BACKEND
+            status=0
+            for test_file in tests/test_pipedrive_*.py; do
+              run-test --tap=tap-pipedrive "$test_file" || status=1
+            done
+            exit $status
 
 workflows:
   version: 2
