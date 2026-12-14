@@ -1,24 +1,17 @@
-from tap_tester import connections
 from base import PipedriveBaseTest
+from tap_tester.base_suite_tests.sync_canary_test import SyncCanaryTest
 
-class PipeDriveSyncTest(PipedriveBaseTest):
-    """Test tap sync mode and metadata conforms to standards."""
+
+class PipeDriveSyncTest(SyncCanaryTest, PipedriveBaseTest):
+    """
+    Verify a sync with all streams and fields selected completes without critical
+    errors and every stream replicates at least one record.
+    Assertions come from SyncCanaryTest.
+    """
 
     @staticmethod
     def name():
         return "tap_tester_pipedrive_sync_test"
 
-    def test_run(self):
-        """
-        Testing that sync creates the appropriate catalog with valid metadata.
-        Verify that all fields and all streams have selected set to True in the metadata
-        """
-        conn_id = connections.ensure_connection(self)
-
-        found_catalogs = self.run_and_verify_check_mode(conn_id)
-
-        self.perform_and_verify_table_and_field_selection(conn_id,found_catalogs)
-
-        record_count_by_stream = self.run_and_verify_sync(conn_id)
-
-        self.assertGreater(sum(record_count_by_stream.values()), 0)
+    def streams_to_test(self):
+        return self.streams_with_data()
