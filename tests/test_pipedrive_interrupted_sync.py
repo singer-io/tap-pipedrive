@@ -39,33 +39,39 @@ class PipedriveInterruptedSyncTest(InterruptedSyncTest, PipedriveBaseTest):
             # "bookmark == max replication value" and "state unchanged between syncs" assertions
             # cannot hold. Needs a dedicated test or framework support for a sliding bookmark.
             'dealflow',
+            # SAC-32829: catalogued FULL_TABLE but PipedriveIterStream writes a deal_update_time
+            # bookmark for it, failing the no-bookmark assertion in test_full_replication_streams
+            'deal_products',
         }
-        # FULL_TABLE streams: InterruptedSyncTest.test_full_replication_streams asserts
-        # len(replication_key) == 1 and parses that key off every record, so it can never pass for a
-        # stream without a replication key (framework TODO). Full table resume behaviour is covered
-        # by the bookmarks and start_date tests instead.
-        full_table_streams = {stream for stream, method in self.expected_replication_method().items()
-                              if method == self.FULL_TABLE}
-        return self.streams_with_data() - streams_to_exclude - full_table_streams
+        return self.streams_with_data() - streams_to_exclude
+
+    def completed_streams(self):
+        ordered_streams = [stream for stream in self.TAP_STREAM_ORDER
+                           if stream in self.streams_to_test()]
+        return set(ordered_streams[:ordered_streams.index(self.INTERRUPTED_STREAM)])
 
     def manipulate_state(self):
         """
         Build the state an interruption on INTERRUPTED_STREAM would leave behind, derived
         from the first sync so it tracks the data in the account:
-          - streams before it in tap order keep the bookmark written by the first sync
+          - completed incremental streams keep the bookmark written by the first sync
+          - completed full table streams remain bookmark-free
           - the interrupted stream gets the median distinct replication key value seen
           - streams after it have no bookmark
+        The explicit completed_streams() hook tells the framework about completed full table
+        streams even though they cannot be represented by bookmark keys in state.
         """
         if self._manipulated_state is None:
             ordered_streams = [stream for stream in self.TAP_STREAM_ORDER
                                if stream in self.streams_to_test()]
             interrupted_index = ordered_streams.index(self.INTERRUPTED_STREAM)
-            completed_streams = ordered_streams[:interrupted_index]
+            completed_streams = self.completed_streams()
             assert completed_streams and ordered_streams[interrupted_index + 1:], \
                 "INTERRUPTED_STREAM must have streams before and after it in streams_to_test"
 
             bookmarks = {stream: self.first_sync_state['bookmarks'][stream]
-                         for stream in completed_streams}
+                         for stream in completed_streams
+                         if self.expected_replication_method(stream) == self.INCREMENTAL}
 
             replication_key = next(iter(self.expected_replication_keys(self.INTERRUPTED_STREAM)))
             values = sorted({
