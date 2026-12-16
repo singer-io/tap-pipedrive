@@ -6,8 +6,38 @@ the generic assertions come for free; only name(), streams_to_test() and any tap
 hooks are defined per test.
 """
 import os
+from functools import lru_cache
+
+import requests
 
 from tap_tester.base_suite_tests.base_case import BaseCase
+
+
+@lru_cache(maxsize=4)
+def _validate_pipedrive_token(token):
+    """Validate once per token without ever exposing it in an error message."""
+    try:
+        response = requests.get(
+            'https://api.pipedrive.com/v1/users/me',
+            params={'api_token': token},
+            timeout=10,
+        )
+    except requests.RequestException as exc:
+        raise AssertionError(
+            "Pipedrive credential check could not reach /v1/users/me: {}. "
+            "Verify network access and Pipedrive API availability."
+            .format(type(exc).__name__)) from None
+
+    if response.status_code == 401:
+        raise AssertionError(
+            "Pipedrive test credential was rejected (401 Unauthorized): "
+            "TAP_PIPEDRIVE_API_TOKEN is invalid or expired. Refresh the token in Pipedrive "
+            "and update the tap-tester/CI secret.")
+    if response.status_code >= 400:
+        raise AssertionError(
+            "Pipedrive credential check failed with HTTP {} while calling /v1/users/me; "
+            "verify the test account and Pipedrive API availability."
+            .format(response.status_code))
 
 
 class PipedriveBaseTest(BaseCase):
@@ -45,7 +75,13 @@ class PipedriveBaseTest(BaseCase):
 
     @staticmethod
     def get_credentials():
-        return {'api_token': os.getenv('TAP_PIPEDRIVE_API_TOKEN')}
+        token = os.getenv('TAP_PIPEDRIVE_API_TOKEN')
+        if not token:
+            raise AssertionError(
+                "Pipedrive test credential is missing: TAP_PIPEDRIVE_API_TOKEN is not set. "
+                "Set a current Pipedrive API token in the tap-tester environment.")
+        _validate_pipedrive_token(token)
+        return {'api_token': token}
 
     @classmethod
     def syncable_streams(cls):

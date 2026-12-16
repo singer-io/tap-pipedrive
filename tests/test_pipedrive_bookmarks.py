@@ -2,6 +2,13 @@ import unittest
 
 from base import PipedriveBaseTest
 from tap_tester.base_suite_tests.bookmark_test import BookmarkTest
+from tap_tester.jira_client import JiraClient, CONFIGURATION_ENVIRONMENT
+
+# SAC-32829: deal_products is catalogued FULL_TABLE but PipedriveIterStream writes a deal_update_time
+# bookmark for it, so state contains a bookmark for a non-incremental stream. The affected tests are
+# skipped until the Jira card is Done, then run automatically.
+jira = JiraClient(CONFIGURATION_ENVIRONMENT)
+SAC_32829_STATUS = jira.get_status_category("SAC-32829")
 
 
 class PipedriveBookmarksTest(BookmarkTest, PipedriveBaseTest):
@@ -39,8 +46,8 @@ class PipedriveBookmarksTest(BookmarkTest, PipedriveBaseTest):
         }
         return self.streams_with_data() - streams_to_exclude
 
-    @unittest.skip("SAC-32829: deal_products stream categorized as FULL_TABLE "
-                   "but writes INCREMENTAL bookmark to state")
+    @unittest.skipUnless(SAC_32829_STATUS == "done",
+                         "SAC-32829 is not yet resolved (status: {})".format(SAC_32829_STATUS))
     def test_syncs_were_successful(self):
         """
         Override of BookmarkTest.test_syncs_were_successful.
@@ -68,7 +75,7 @@ class PipedriveBookmarksTest(BookmarkTest, PipedriveBaseTest):
                 # stream appearing here means the tap writes state it should not (see test_full_table).
                 self.assertSetEqual(bookmarked_streams, incremental_streams)
 
-    @unittest.skip("SAC-32829: deal_products is catalogued FULL_TABLE but PipedriveIterStream writes a "
-                   "deal_update_time bookmark for it, failing the no-bookmark assertion for full table streams")
+    @unittest.skipUnless(SAC_32829_STATUS == "done",
+                         "SAC-32829 is not yet resolved (status: {})".format(SAC_32829_STATUS))
     def test_full_table(self):
         super().test_full_table()
