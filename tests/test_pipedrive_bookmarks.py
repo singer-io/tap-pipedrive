@@ -49,31 +49,8 @@ class PipedriveBookmarksTest(BookmarkTest, PipedriveBaseTest):
     @unittest.skipUnless(SAC_32829_STATUS == "done",
                          "SAC-32829 is not yet resolved (status: {})".format(SAC_32829_STATUS))
     def test_syncs_were_successful(self):
-        """
-        Override of BookmarkTest.test_syncs_were_successful.
-
-        The framework version asserts `bookmarked_streams == streams_to_test()`, which can only
-        hold if every stream under test writes a bookmark, contradicting its own test_full_table
-        (full table streams must NOT bookmark). Until that is fixed in tap-tester, keep every other
-        assertion and check instead that exactly the INCREMENTAL streams under test are bookmarked.
-        """
-        incremental_streams = {stream for stream in self.streams_to_test()
-                               if self.expected_replication_methods.get(stream) == self.INCREMENTAL}
-
-        for label, state in (("sync 1", self.state_1), ("sync 2", self.state_2)):
-            with self.subTest(msg=f"validating {label} state"):
-                self.assertIsNotNone(state)
-                self.assertIsNone(state.get("currently_syncing"))
-
-                bookmarked_streams = {self.get_stream_name(stream_id)
-                                      for stream_id in state.get("bookmarks", {}).keys()}
-
-                # Only streams under test may have bookmark entries
-                self.assertSetEqual(set(), bookmarked_streams - self.streams_to_test())
-
-                # Exactly the incremental streams under test must be bookmarked. A full table
-                # stream appearing here means the tap writes state it should not (see test_full_table).
-                self.assertSetEqual(bookmarked_streams, incremental_streams)
+        """Run the fixed framework assertion once SAC-32829 is resolved."""
+        super().test_syncs_were_successful()
 
     @unittest.skipUnless(SAC_32829_STATUS == "done",
                          "SAC-32829 is not yet resolved (status: {})".format(SAC_32829_STATUS))
