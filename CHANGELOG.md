@@ -1,5 +1,8 @@
 # Changelog
 
+# 2.3.2
+  * Stops saving bookmark for FULL_TABLE stream deal_products [#165](https://github.com/singer-io/tap-pipedrive/pull/165)
+
 # 2.3.1
   * Adds shuffle_streams logic for currently_syncing [#163](https://github.com/singer-io/tap-pipedrive/pull/163)
 
