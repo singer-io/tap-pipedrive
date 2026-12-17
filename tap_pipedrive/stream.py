@@ -207,7 +207,16 @@ class PipedriveIterStream(PipedriveV1IncrementalStream):
 
         # create checkpoint at inital_state to only find stage changes more recent than initial_state (bookmark)
         checkpoint = self.initial_state
-        deal_bookmark = tap.state.get("bookmarks", {}).get(self.schema, {}).get(self.deal_replication_key) or tap.config['start_date']
+
+        # Only incremental streams (e.g. dealflow) keep a deal_update_time bookmark to limit the deal listing.
+        # FULL_TABLE streams (e.g. deal_products) list every deal since start_date on every sync, and must not
+        # keep a bookmark; drop any left over in state by earlier versions of the tap.
+        if self.state_field:
+            deal_bookmark = tap.state.get("bookmarks", {}).get(self.schema, {}).get(self.deal_replication_key) or tap.config['start_date']
+        else:
+            deal_bookmark = tap.config['start_date']
+            tap.state.get("bookmarks", {}).pop(self.schema, None)
+
         params = {
             'limit': self.limit,
             "updated_since": deal_bookmark,
@@ -243,7 +252,8 @@ class PipedriveIterStream(PipedriveV1IncrementalStream):
             for deal_id in this_page_ids:
                 yield deal_id
 
-            self.state = singer.write_bookmark(tap.state, self.schema, self.deal_replication_key, response.json().get('data')[-1]["update_time"])
+            if self.state_field:
+                self.state = singer.write_bookmark(tap.state, self.schema, self.deal_replication_key, response.json().get('data')[-1]["update_time"])
 
     def get_child_ids(self, tap):
         return self.get_deal_ids(tap)
