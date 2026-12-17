@@ -5,6 +5,7 @@ class DealsProductsStream(PipedriveIterStream):
     id_endpoint = 'deals/{}/products'
     schema = 'deal_products'
     state_field = None
+    replication_method = 'FULL_TABLE'
     key_properties = ['id']
 
     def get_name(self):

@@ -9,6 +9,7 @@ from tap_pipedrive.stream import (
     PipedriveIterStream,
     PipedriveStream,
 )
+from tap_pipedrive.streams.deal_products import DealsProductsStream
 
 
 class _BaseStream(PipedriveStream):
@@ -141,6 +142,57 @@ class TestStreamCoverageBranches(unittest.TestCase):
 
         with self.assertRaises(RequestException):
             list(stream.get_deal_ids(tap))
+
+    @staticmethod
+    def _deal_ids_tap(state):
+        response = MagicMock()
+        response.status_code = 200
+        response.json.return_value = {
+            "data": [
+                {
+                    "id": 11,
+                    "add_time": "2024-02-01T00:00:00Z",
+                    "stage_change_time": None,
+                    "update_time": "2024-03-01T00:00:00Z",
+                }
+            ],
+            "additional_data": {},
+        }
+
+        tap = MagicMock()
+        tap.state = state
+        tap.config = {"start_date": "2024-01-01T00:00:00Z"}
+        tap.execute_request.return_value = response
+        return tap
+
+    @patch("tap_pipedrive.stream.singer.metrics.http_request_timer", return_value=_DummyTimer())
+    def test_get_deal_ids_incremental_stream_uses_and_writes_deal_bookmark(self, _timer):
+        stream = _IterCoverageStream()
+        stream.initial_state = "2024-01-01T00:00:00Z"
+        stream.more_items_in_collection = True
+        tap = self._deal_ids_tap({"bookmarks": {"dealflow": {"deal_update_time": "2024-01-15T00:00:00Z"}}})
+
+        self.assertEqual([11], list(stream.get_deal_ids(tap)))
+
+        self.assertEqual("2024-01-15T00:00:00Z", tap.execute_request.call_args.kwargs["params"]["updated_since"])
+        self.assertEqual({"deal_update_time": "2024-03-01T00:00:00Z"}, tap.state["bookmarks"]["dealflow"])
+
+    @patch("tap_pipedrive.stream.singer.metrics.http_request_timer", return_value=_DummyTimer())
+    def test_get_deal_ids_full_table_stream_ignores_and_writes_no_bookmark(self, _timer):
+        stream = DealsProductsStream()
+        stream.initial_state = "2024-01-01T00:00:00Z"
+        stream.more_items_in_collection = True
+        # state left behind by earlier versions of the tap, which bookmarked deal_products
+        tap = self._deal_ids_tap({"bookmarks": {"deal_products": {"deal_update_time": "2024-01-15T00:00:00Z"}}})
+
+        self.assertEqual([11], list(stream.get_deal_ids(tap)))
+
+        self.assertEqual("2024-01-01T00:00:00Z", tap.execute_request.call_args.kwargs["params"]["updated_since"])
+        self.assertNotIn("deal_products", tap.state["bookmarks"])
+
+    def test_deal_products_is_full_table_without_replication_key(self):
+        self.assertEqual("FULL_TABLE", DealsProductsStream.replication_method)
+        self.assertIsNone(DealsProductsStream.state_field)
 
     def test_sort_stream_request_params_and_set_initial_state(self):
         stream = _SortCoverageStream()
